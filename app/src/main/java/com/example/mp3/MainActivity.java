@@ -1,38 +1,47 @@
 package com.example.mp3;
 
+import android.animation.ObjectAnimator;
 import android.app.*;
 import android.content.*;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.*;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
+import android.text.*;
 import android.view.*;
+import android.view.animation.*;
 import android.widget.*;
 import java.io.*;
 import java.util.*;
 
 public class MainActivity extends Activity {
-    // фон, текст, акцент
+    // фон, текст, акцент, карточка
     static final String[] THEME_NAMES = {"Тёмная", "Светлая", "Океан", "Закат"};
     static final int[][] THEMES = {
-        {0xFF121212, 0xFFEEEEEE, 0xFF1DB954}, {0xFFFFFFFF, 0xFF202020, 0xFF3F51B5},
-        {0xFF0D2B3E, 0xFFE0F7FA, 0xFF00BCD4}, {0xFF2D142C, 0xFFFFE8D6, 0xFFEE4540}};
+        {0xFF121212, 0xFFEEEEEE, 0xFF1DB954, 0xFF1F1F1F}, {0xFFF4F5FA, 0xFF202020, 0xFF5B5FEF, 0xFFFFFFFF},
+        {0xFF0B2233, 0xFFE0F7FA, 0xFF00ACC1, 0xFF12344D}, {0xFF2D142C, 0xFFFFE8D6, 0xFFEE4540, 0xFF4A1E3F}};
 
     final List<File> songs = new ArrayList<>();
     final Handler handler = new Handler(Looper.getMainLooper());
     MediaPlayer player;
     File dir, current;
     int theme;
-    TextView title;
+    boolean shuffle, repeat;
+    String query = "";
+    TextView title, time, disc, playButton;
     SeekBar seek;
-    Button playButton;
+    ListView list;
+    ObjectAnimator spin;
     ArrayAdapter<File> adapter;
 
     final Runnable tick = new Runnable() {
         public void run() {
-            if (player != null) seek.setProgress(player.getCurrentPosition());
+            updateTime();
             handler.postDelayed(this, 500);
         }
     };
@@ -43,58 +52,141 @@ public class MainActivity extends Activity {
         dir.mkdirs();
         theme = getPreferences(MODE_PRIVATE).getInt("theme", 0);
         buildUi();
-        reload();
         handler.post(tick);
     }
 
-    Button button(String text, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
-        b.getBackground().setTint(THEMES[theme][2]);
-        b.setOnClickListener(l);
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    int color(int i) { return THEMES[theme][i]; }
+
+    GradientDrawable shape(int fill, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    TextView text(String s, int size, int col) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(col);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    // круглая или овальная кнопка с волной и «пружинкой»
+    TextView button(String s, int size, int fill, int col, Runnable action) {
+        TextView b = text(s, size, col);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55888888), shape(fill, 40), null));
+        b.setOnClickListener(v -> {
+            v.animate().scaleX(0.85f).scaleY(0.85f).setDuration(80).withEndAction(() ->
+                v.animate().scaleX(1).scaleY(1).setInterpolator(new OvershootInterpolator(4)).setDuration(250));
+            action.run();
+        });
         return b;
     }
 
-    LinearLayout row(Button... buttons) {
-        LinearLayout r = new LinearLayout(this);
-        for (Button b : buttons) r.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
-        return r;
+    void put(LinearLayout parent, View v, int w, int h) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w < 0 ? w : dp(w), h < 0 ? h : dp(h));
+        p.setMargins(dp(6), dp(5), dp(6), dp(5));
+        parent.addView(v, p);
+    }
+
+    LinearLayout box(int orientation) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(orientation);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
     }
 
     void buildUi() {
-        final int bg = THEMES[theme][0], fg = THEMES[theme][1];
         getWindow().setStatusBarColor(Color.BLACK);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(bg);
-        root.setPadding(24, 24, 24, 24);
+        LinearLayout root = box(1);
+        root.setBackgroundColor(color(0));
+        root.setPadding(dp(10), dp(10), dp(10), dp(10));
 
-        root.addView(row(button("+ Добавить", v -> pick()), button("Тема", v -> chooseTheme())));
+        LinearLayout top = box(0);
+        TextView header = text("Моя музыка", 26, color(1));
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setGravity(Gravity.START);
+        top.addView(header, new LinearLayout.LayoutParams(0, -2, 1));
+        put(top, button("🎨", 20, color(3), color(1), this::chooseTheme), 48, 48);
+        put(top, button("+", 26, color(2), Color.WHITE, this::pick), 48, 48);
+        root.addView(top);
 
-        adapter = new ArrayAdapter<File>(this, android.R.layout.simple_list_item_1, songs) {
+        EditText search = new EditText(this);
+        search.setHint("Поиск");
+        search.setText(query);
+        search.setSingleLine();
+        search.setTextColor(color(1));
+        search.setHintTextColor(0x88888888);
+        search.setBackground(shape(color(3), 24));
+        search.setPadding(dp(18), 0, dp(18), 0);
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) { query = s.toString(); reload(); }
+        });
+        put(root, search, -1, 48);
+
+        adapter = new ArrayAdapter<File>(this, 0, songs) {
             @Override public View getView(int i, View old, ViewGroup parent) {
-                TextView t = (TextView) super.getView(i, old, parent);
-                t.setText(name(songs.get(i)));
-                t.setTextColor(songs.get(i).equals(current) ? THEMES[theme][2] : THEMES[theme][1]);
-                return t;
+                File f = songs.get(i);
+                boolean active = f.equals(current);
+                LinearLayout row = box(0);
+                row.setPadding(dp(6), dp(4), dp(6), dp(4));
+                TextView icon = text(active ? "♫" : "♪", 20, Color.WHITE);
+                icon.setBackground(shape(active ? color(2) : 0x66888888, 14));
+                put(row, icon, 44, 44);
+                TextView label = text(name(f), 16, active ? color(2) : color(1));
+                label.setGravity(Gravity.START);
+                label.setSingleLine();
+                label.setEllipsize(TextUtils.TruncateAt.END);
+                row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+                TextView more = button("⋮", 22, 0, color(1), () -> menu(f));
+                more.setFocusable(false);
+                put(row, more, 40, 40);
+                return row;
             }
         };
-        ListView list = new ListView(this);
+        list = new ListView(this);
+        list.setDivider(null);
         list.setAdapter(adapter);
         list.setOnItemClickListener((p, v, i, id) -> play(songs.get(i)));
-        list.setOnItemLongClickListener((p, v, i, id) -> { menu(songs.get(i)); return true; });
+        list.setLayoutAnimation(new LayoutAnimationController(
+            AnimationUtils.loadAnimation(this, android.R.anim.slide_in_left), 0.15f));
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        title = new TextView(this);
-        title.setTextColor(fg);
-        title.setTextSize(18);
-        title.setGravity(Gravity.CENTER);
-        title.setText(current == null ? "Выберите песню" : name(current));
-        root.addView(title);
+        LinearLayout card = box(1);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(shape(color(3), 28));
+        card.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        disc = text("◉", 44, color(2));
+        disc.setBackground(shape(color(0), 40));
+        final float[] startX = {0};
+        disc.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) startX[0] = e.getX();
+            if (e.getAction() == MotionEvent.ACTION_UP) {
+                float dx = e.getX() - startX[0];
+                if (Math.abs(dx) > dp(20)) step(dx < 0 ? 1 : -1); else toggle();
+            }
+            return true;
+        });
+        put(card, disc, 76, 76);
+        if (spin != null) spin.cancel();
+        spin = ObjectAnimator.ofFloat(disc, "rotation", 0, 360);
+        spin.setDuration(4000);
+        spin.setRepeatCount(ObjectAnimator.INFINITE);
+        spin.setInterpolator(new LinearInterpolator());
+
+        title = text(current == null ? "Выберите песню" : name(current), 17, color(1));
+        title.setSingleLine();
+        card.addView(title);
 
         seek = new SeekBar(this);
+        seek.setProgressTintList(ColorStateList.valueOf(color(2)));
+        seek.setThumbTintList(ColorStateList.valueOf(color(2)));
         if (player != null) seek.setMax(player.getDuration());
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int pos, boolean user) {
@@ -103,63 +195,102 @@ public class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar s) {}
             public void onStopTrackingTouch(SeekBar s) {}
         });
-        root.addView(seek);
+        put(card, seek, -1, 32);
+        time = text("0:00 / 0:00", 12, color(1));
+        card.addView(time);
 
-        playButton = button(player != null && player.isPlaying() ? "Пауза" : "Играть", v -> toggle());
-        root.addView(row(button("Назад", v -> step(-1)), playButton, button("Дальше", v -> step(1))));
+        LinearLayout controls = box(0);
+        controls.setGravity(Gravity.CENTER);
+        TextView mix = button("🔀", 18, 0, color(1), () -> {});
+        TextView loop = button("🔁", 18, 0, color(1), () -> {});
+        mix.setAlpha(shuffle ? 1f : 0.3f);
+        loop.setAlpha(repeat ? 1f : 0.3f);
+        mix.setOnClickListener(v -> { shuffle = !shuffle; v.setAlpha(shuffle ? 1f : 0.3f); });
+        loop.setOnClickListener(v -> { repeat = !repeat; v.setAlpha(repeat ? 1f : 0.3f); });
+        put(controls, mix, 44, 44);
+        put(controls, button("⏮\uFE0E", 24, 0, color(1), () -> step(-1)), 52, 52);
+        playButton = button("▶\uFE0E", 28, color(2), Color.WHITE, this::toggle);
+        put(controls, playButton, 68, 68);
+        put(controls, button("⏭\uFE0E", 24, 0, color(1), () -> step(1)), 52, 52);
+        put(controls, loop, 44, 44);
+        card.addView(controls);
+        root.addView(card);
+
         setContentView(root);
+        reload();
+        showState();
     }
 
-    static String name(File f) {
-        return f.getName().replaceFirst("\\.[^.]+$", "");
-    }
+    static String name(File f) { return f.getName().replaceFirst("\\.[^.]+$", ""); }
 
     void reload() {
         songs.clear();
         File[] files = dir.listFiles();
-        if (files != null) songs.addAll(Arrays.asList(files));
+        if (files != null)
+            for (File f : files)
+                if (name(f).toLowerCase().contains(query.toLowerCase())) songs.add(f);
         Collections.sort(songs);
         adapter.notifyDataSetChanged();
     }
 
+    void showState() {
+        boolean playing = player != null && player.isPlaying();
+        playButton.setText(playing ? "⏸\uFE0E" : "▶\uFE0E");
+        if (!playing) spin.pause();
+        else if (spin.isStarted()) spin.resume();
+        else spin.start();
+        adapter.notifyDataSetChanged();
+        updateTime();
+    }
+
+    String clock(int ms) { return String.format(Locale.US, "%d:%02d", ms / 60000, ms / 1000 % 60); }
+
+    void updateTime() {
+        int pos = player == null ? 0 : player.getCurrentPosition();
+        seek.setProgress(pos);
+        time.setText(clock(pos) + " / " + clock(player == null ? 0 : player.getDuration()));
+    }
+
     void play(File f) {
-        stop();
+        release();
         try {
             player = new MediaPlayer();
             player.setDataSource(f.getPath());
             player.prepare();
-            player.setOnCompletionListener(p -> step(1));
+            player.setOnCompletionListener(p -> { if (repeat) play(current); else step(1); });
             player.start();
             current = f;
             title.setText(name(f));
             seek.setMax(player.getDuration());
-            playButton.setText("Пауза");
+            title.setAlpha(0);
+            title.setTranslationX(dp(60));
+            title.animate().alpha(1).translationX(0).setDuration(350);
         } catch (IOException e) {
-            stop();
+            release();
             toast("Не удалось открыть файл");
         }
-        adapter.notifyDataSetChanged();
+        showState();
     }
 
-    void stop() {
+    void release() {
         if (player != null) player.release();
         player = null;
         current = null;
-        title.setText("Выберите песню");
-        seek.setProgress(0);
-        playButton.setText("Играть");
     }
 
     void toggle() {
         if (player == null) { step(1); return; }
         if (player.isPlaying()) player.pause(); else player.start();
-        playButton.setText(player.isPlaying() ? "Пауза" : "Играть");
+        showState();
     }
 
     void step(int d) {
         if (songs.isEmpty()) return;
         int i = songs.indexOf(current);
-        play(songs.get(i < 0 ? 0 : (i + d + songs.size()) % songs.size()));
+        int next = i < 0 ? 0 : (i + d + songs.size()) % songs.size();
+        if (shuffle && songs.size() > 1)
+            do next = new Random().nextInt(songs.size()); while (next == i);
+        play(songs.get(next));
     }
 
     void pick() {
@@ -176,6 +307,7 @@ public class MainActivity extends Activity {
         if (clip == null) copy(data.getData());
         else for (int i = 0; i < clip.getItemCount(); i++) copy(clip.getItemAt(i).getUri());
         reload();
+        list.scheduleLayoutAnimation();
     }
 
     void copy(Uri uri) {
@@ -208,14 +340,13 @@ public class MainActivity extends Activity {
         input.setText(name(f));
         new AlertDialog.Builder(this).setTitle("Новое название").setView(input)
             .setPositiveButton("Сохранить", (d, w) -> {
-                String text = input.getText().toString().trim().replace('/', '_');
-                String ext = f.getName().substring(name(f).length());
-                File target = new File(dir, text + ext);
-                if (text.isEmpty() || target.exists() || !f.renameTo(target)) {
+                String s = input.getText().toString().trim().replace('/', '_');
+                File target = new File(dir, s + f.getName().substring(name(f).length()));
+                if (s.isEmpty() || target.exists() || !f.renameTo(target)) {
                     toast("Такое название не подходит");
                     return;
                 }
-                if (f.equals(current)) { current = target; title.setText(name(target)); }
+                if (f.equals(current)) { current = target; title.setText(s); }
                 reload();
             }).setNegativeButton("Отмена", null).show();
     }
@@ -223,9 +354,10 @@ public class MainActivity extends Activity {
     void confirmDelete(File f) {
         new AlertDialog.Builder(this).setTitle("Удалить «" + name(f) + "»?")
             .setPositiveButton("Удалить", (d, w) -> {
-                if (f.equals(current)) stop();
+                if (f.equals(current)) { release(); title.setText("Выберите песню"); }
                 f.delete();
                 reload();
+                showState();
             }).setNegativeButton("Отмена", null).show();
     }
 
@@ -241,7 +373,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(tick);
-        if (player != null) player.release();
+        release();
         super.onDestroy();
     }
 }
