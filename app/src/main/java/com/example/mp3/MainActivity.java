@@ -19,18 +19,13 @@ import android.widget.*;
 import java.io.*;
 import java.util.*;
 
-public class MainActivity extends Activity {
-    // фон, текст, акцент, карточка
-    static final String[] THEME_NAMES = {"Тёмная", "Светлая", "Океан", "Закат"};
-    static final int[][] THEMES = {
-        {0xFF121212, 0xFFEEEEEE, 0xFF1DB954, 0xFF1F1F1F}, {0xFFF4F5FA, 0xFF202020, 0xFF5B5FEF, 0xFFFFFFFF},
-        {0xFF0B2233, 0xFFE0F7FA, 0xFF00ACC1, 0xFF12344D}, {0xFF2D142C, 0xFFFFE8D6, 0xFFEE4540, 0xFF4A1E3F}};
-
+public class MainActivity extends androidx.activity.ComponentActivity {
     final List<File> songs = new ArrayList<>();
     final Handler handler = new Handler(Looper.getMainLooper());
     MediaPlayer player;
     File dir, current;
-    int theme;
+    Settings settings;
+    Db db;
     boolean shuffle, repeat;
     String query = "";
     TextView title, time, disc, playButton;
@@ -50,13 +45,55 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         dir = new File(getFilesDir(), "music");
         dir.mkdirs();
-        theme = getPreferences(MODE_PRIVATE).getInt("theme", 0);
+        settings = new Settings(this);
+        db = new Db(this);
         buildUi();
         handler.post(tick);
     }
 
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    int color(int i) { return THEMES[theme][i]; }
+    int color(int i) { return i == 0 ? Settings.THEMES[settings.prefs.getInt("theme", 0)][0] : settings.color(i); }
+    // на обоях элементы делаем полупрозрачными
+    int panel() { return settings.wallpaper() == null ? color(3) : (color(3) & 0x00FFFFFF) | 0xCC000000; }
+
+    /** Кладёт под интерфейс обои с затемнением. */
+    View withWallpaper(View content) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(color(0));
+        String uri = settings.wallpaper();
+        if (uri != null) {
+            try {
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                decode(uri, o);
+                o.inSampleSize = Math.max(1, Math.max(o.outWidth, o.outHeight) / 1600);
+                o.inJustDecodeBounds = false;
+                ImageView image = new ImageView(this);
+                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                image.setImageBitmap(decode(uri, o));
+                frame.addView(image, -1, -1);
+                View shade = new View(this);
+                shade.setBackgroundColor(Color.argb(settings.dim() * 255 / 100, 0, 0, 0));
+                frame.addView(shade, -1, -1);
+            } catch (IOException | SecurityException e) {
+                toast("Не удалось открыть обои");
+            }
+        }
+        frame.addView(content, -1, -1);
+        return frame;
+    }
+
+    android.graphics.Bitmap decode(String uri, android.graphics.BitmapFactory.Options o) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(Uri.parse(uri))) {
+            return android.graphics.BitmapFactory.decodeStream(in, null, o);
+        }
+    }
+
+    // вернулись из настроек: перерисовать экран, музыка не прерывается
+    @Override protected void onRestart() {
+        super.onRestart();
+        buildUi();
+    }
 
     GradientDrawable shape(int fill, int radius) {
         GradientDrawable g = new GradientDrawable();
@@ -102,7 +139,6 @@ public class MainActivity extends Activity {
     void buildUi() {
         getWindow().setStatusBarColor(Color.BLACK);
         LinearLayout root = box(1);
-        root.setBackgroundColor(color(0));
         root.setPadding(dp(10), dp(10), dp(10), dp(10));
 
         LinearLayout top = box(0);
@@ -110,8 +146,8 @@ public class MainActivity extends Activity {
         header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setGravity(Gravity.START);
         top.addView(header, new LinearLayout.LayoutParams(0, -2, 1));
-        put(top, button("🎨", 20, color(3), color(1), this::chooseTheme), 48, 48);
-        put(top, button("+", 26, color(2), Color.WHITE, this::pick), 48, 48);
+        put(top, button("⚙\uFE0E", 22, panel(), color(1), () -> startActivity(new Intent(this, SettingsActivity.class))), 48, 48);
+        put(top, button("+", 26, color(2), Settings.contrast(color(2)), this::pick), 48, 48);
         root.addView(top);
 
         EditText search = new EditText(this);
@@ -120,7 +156,7 @@ public class MainActivity extends Activity {
         search.setSingleLine();
         search.setTextColor(color(1));
         search.setHintTextColor(0x88888888);
-        search.setBackground(shape(color(3), 24));
+        search.setBackground(shape(panel(), 24));
         search.setPadding(dp(18), 0, dp(18), 0);
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
@@ -135,7 +171,7 @@ public class MainActivity extends Activity {
                 boolean active = f.equals(current);
                 LinearLayout row = box(0);
                 row.setPadding(dp(6), dp(4), dp(6), dp(4));
-                TextView icon = text(active ? "♫" : "♪", 20, Color.WHITE);
+                TextView icon = text(active ? "♫" : "♪", 20, active ? Settings.contrast(color(2)) : color(1));
                 icon.setBackground(shape(active ? color(2) : 0x66888888, 14));
                 put(row, icon, 44, 44);
                 TextView label = text(name(f), 16, active ? color(2) : color(1));
@@ -159,7 +195,7 @@ public class MainActivity extends Activity {
 
         LinearLayout card = box(1);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setBackground(shape(color(3), 28));
+        card.setBackground(shape(panel(), 28));
         card.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         disc = text("◉", 44, color(2));
@@ -209,14 +245,14 @@ public class MainActivity extends Activity {
         loop.setOnClickListener(v -> { repeat = !repeat; v.setAlpha(repeat ? 1f : 0.3f); });
         put(controls, mix, 44, 44);
         put(controls, button("⏮\uFE0E", 24, 0, color(1), () -> step(-1)), 52, 52);
-        playButton = button("▶\uFE0E", 28, color(2), Color.WHITE, this::toggle);
+        playButton = button("▶\uFE0E", 28, color(2), Settings.contrast(color(2)), this::toggle);
         put(controls, playButton, 68, 68);
         put(controls, button("⏭\uFE0E", 24, 0, color(1), () -> step(1)), 52, 52);
         put(controls, loop, 44, 44);
         card.addView(controls);
         root.addView(card);
 
-        setContentView(root);
+        setContentView(withWallpaper(root));
         reload();
         showState();
     }
@@ -346,6 +382,7 @@ public class MainActivity extends Activity {
                     toast("Такое название не подходит");
                     return;
                 }
+                db.rename(f.getName(), target.getName());
                 if (f.equals(current)) { current = target; title.setText(s); }
                 reload();
             }).setNegativeButton("Отмена", null).show();
@@ -355,18 +392,10 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Удалить «" + name(f) + "»?")
             .setPositiveButton("Удалить", (d, w) -> {
                 if (f.equals(current)) { release(); title.setText("Выберите песню"); }
-                f.delete();
+                if (f.delete()) db.delete(f.getName());
                 reload();
                 showState();
             }).setNegativeButton("Отмена", null).show();
-    }
-
-    void chooseTheme() {
-        new AlertDialog.Builder(this).setTitle("Тема").setItems(THEME_NAMES, (d, which) -> {
-            theme = which;
-            getPreferences(MODE_PRIVATE).edit().putInt("theme", which).apply();
-            buildUi();
-        }).show();
     }
 
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
