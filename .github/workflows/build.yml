@@ -12,7 +12,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle assembleDebug
+      - name: Build
+        shell: bash
+        run: |
+          gradle assembleDebug > log.txt 2>&1 || {
+            cat log.txt
+            msg=$(grep -A8 -E 'error:|What went wrong' log.txt | head -40)
+            msg=${msg//'%'/%25}
+            msg=${msg//$'\n'/%0A}
+            echo "::error::$msg"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: apk
